@@ -1,0 +1,31 @@
+cmake_minimum_required(VERSION 4.1.2)
+
+set(CMAKE_C_COMPILER "/usr/bin/clang-18" CACHE PATH "" FORCE)
+
+project(LocalLM C)
+
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+set(CMAKE_C_STANDARD 99)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+
+if(MSVC)
+    add_compile_options(/O2 /W4 /arch:AVX2)
+else()
+    add_compile_options(-O3 -Wall -Wextra -mavx2 -mfma)
+endif()
+
+add_library(arena STATIC dependencies/arena/lib/arena.c)
+target_include_directories(arena PUBLIC dependencies/arena/include)
+
+add_library(cstring STATIC dependencies/cstring/lib/cstring.c)
+target_include_directories(cstring PUBLIC dependencies/cstring/include)
+
+add_executable(LocalLM src/main.c)
+
+if(NOT MSVC)
+    target_link_libraries(LocalLM PRIVATE m)
+endif()
+
+target_link_libraries(LocalLM PRIVATE arena)
+target_link_libraries(LocalLM PRIVATE cstring)
