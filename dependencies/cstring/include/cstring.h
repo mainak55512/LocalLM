@@ -29,7 +29,10 @@ void arena_free(Arena **arena);
 
 #endif // ARENA_H
 
-#include <stdbool.h>
+#define true 1
+#define false 0
+
+typedef int bool;
 typedef struct String String;
 
 /* Creates a String object from c-string (char *) */
