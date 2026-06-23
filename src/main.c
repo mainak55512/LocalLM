@@ -13,6 +13,13 @@
 #define GGUF_MAGIC 0x46554747
 #define MAX_LAYERS 128
 
+#define HARD_RAM_CAP_MB 500
+
+// Declare the external AVX2 computation handles implemented in Phase 6
+extern float vec_dot_gemma4_iq2_m_avx2(const void *__restrict weight_row_void,
+									   const float *__restrict input_vec,
+									   uint32_t num_elements);
+
 typedef enum {
 	ROLE_ATTN_Q,
 	ROLE_ATTN_K,
@@ -74,6 +81,11 @@ typedef struct {
 	TensorMeta output_head_layer;
 	uint32_t active_layer_count;
 	uint64_t max_layer_byte_size;
+
+	// Hardware Engine Allocations
+	uint8_t *pinned_brain_pool; // Fixed 140MB pool for Layers 0-2
+	uint8_t
+		*dynamic_layer_slot; // Dynamically scaled memory space for 1 layer max
 } ModelContext;
 
 uint32_t get_gguf_elem_type(const uint8_t **ptr) {
@@ -498,6 +510,44 @@ int main() {
 	debug_print_model_context(ctx);
 
 	munmap(file_data, header_map_size);
+
+	// -------------------------------------------------------------------
+	// PERFORMANCE INTERCEPT: DYNAMIC ALLOCATION LOOP FOR COMPUTE BUFFER
+	// -------------------------------------------------------------------
+	// Allocate exactly what this unique architecture layout file demands
+	uint64_t allocation_safety_padding =
+		4 * 1024 * 1024; // 4MB boundary padding
+	uint64_t dynamic_slot_size =
+		ctx->max_layer_byte_size + allocation_safety_padding;
+
+	ctx->pinned_brain_pool = (uint8_t *)aligned_alloc(
+		64, 140 * 1024 * 1024); // Permanent 140MB Brain Pool
+	ctx->dynamic_layer_slot = (uint8_t *)aligned_alloc(
+		64, dynamic_slot_size); // Reusable I/O execution cell
+
+	if (!ctx->pinned_brain_pool || !ctx->dynamic_layer_slot) {
+		fprintf(
+			stderr,
+			"[-] Fatal: Failed to allocate strict hardware RAM pool limits.\n");
+		arena_free(&perm_arena);
+		close(file_handle);
+		return 1;
+	}
+
+	printf("[Hardware Locked] Engine Runtime Memory Bounds Initialized:\n");
+	printf("  -> Permanent Pinned Brain Allocation Pool : 140.00 MB\n");
+	printf("  -> Dynamic Ingestion Cache Allocation Cell: %.2f MB\n",
+		   (double)dynamic_slot_size / (1024.0 * 1024.0));
+	printf("  -> Real Total Hard Allocation Allocation  : %.2f MB / %d MB Max "
+		   "Cap\n\n",
+		   (double)(140 * 1024 * 1024 + dynamic_slot_size) / (1024.0 * 1024.0),
+		   HARD_RAM_CAP_MB);
+
+	// Core data layouts are locked. Ready to jump into the evaluation streams.
+
+	// Clean shutdown logic
+	free(ctx->pinned_brain_pool);
+	free(ctx->dynamic_layer_slot);
 
 	close(file_handle);
 	arena_free(&perm_arena);
