@@ -2,6 +2,7 @@
 #include <bits/stdint-uintn.h>
 #include <cstring.h>
 #include <fcntl.h>
+#include <ngram_engine.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -83,10 +84,16 @@ typedef struct {
 	uint64_t max_layer_byte_size;
 
 	// Hardware Engine Allocations
-	uint8_t *pinned_brain_pool; // Fixed 140MB pool for Layers 0-2
-	uint8_t
-		*dynamic_layer_slot; // Dynamically scaled memory space for 1 layer max
+	// uint8_t *pinned_brain_pool; // Fixed 140MB pool for Layers 0-2
+	// uint8_t
+	// 	*dynamic_layer_slot; // Dynamically scaled memory space for 1 layer max
 } ModelContext;
+
+typedef struct {
+	uint32_t token_history[2048];
+	uint32_t current_len;
+	uint32_t draft_buffer[MAX_SPEC_LOOKAHEAD];
+} EngineState;
 
 uint32_t get_gguf_elem_type(const uint8_t **ptr) {
 	uint32_t type_id = *(const uint32_t *)(*ptr);
@@ -109,15 +116,16 @@ void print_gguf_string(const uint8_t **ptr) {
 	*ptr += len;
 }
 
-char *skip_str(const uint8_t **ptr) {
-	uint64_t len = get_gguf_elem_len(ptr);
+void *skip_str(const uint8_t **ptr) {
+	// uint64_t len = get_gguf_elem_len(ptr);
 	// *ptr += sizeof(uint64_t);
 
-	Arena *str_arena = arena_init(1024);
-	char *gguf_str = string(string_from_len(str_arena, len, (char *)*ptr));
-	arena_free(&str_arena);
-	*ptr += len;
-	return gguf_str;
+	// Arena *str_arena = arena_init(1024);
+	// char *gguf_str = string(string_from_len(str_arena, len, (char *)*ptr));
+	// arena_free(&str_arena);
+	// *ptr += len;
+	// return gguf_str;
+	*ptr += get_gguf_elem_len(ptr);
 }
 
 char *read_gguf_string(Arena *str_arena, const uint8_t **ptr) {
@@ -452,8 +460,10 @@ int main() {
 		return 1;
 	}
 
-	size_t header_map_size =
-		(sb.st_size < 16 * 1024 * 1024) ? sb.st_size : 16 * 1024 * 1024;
+	// size_t header_map_size =
+	// 	(sb.st_size < 16 * 1024 * 1024) ? sb.st_size : 16 * 1024 * 1024;
+
+	size_t header_map_size = sb.st_size;
 	uint8_t *file_data =
 		mmap(NULL, header_map_size, PROT_READ, MAP_SHARED, file_handle, 0);
 	if (file_data == MAP_FAILED) {
@@ -461,14 +471,6 @@ int main() {
 		close(file_handle);
 		return 1;
 	}
-
-	// uint8_t *file_data =
-	// 	mmap(NULL, sb.st_size, PROT_READ, MAP_SHARED, file_handle, 0);
-	// if (file_data == MAP_FAILED) {
-	// 	perror("mmap failed");
-	// 	close(file_handle);
-	// 	return 1;
-	// }
 
 	GgufHeader *header = get_header_meta(file_data);
 	const uint8_t *reader = get_reader(file_data);
@@ -502,6 +504,10 @@ int main() {
 	ModelContext *ctx =
 		(ModelContext *)arena_alloc(perm_arena, sizeof(ModelContext));
 
+	EngineState *state =
+		(EngineState *)arena_alloc(perm_arena, sizeof(EngineState));
+
+	state->current_len = 0;
 	read_tensor_header(&reader, header->tensor_count, tensor_data_base_offset,
 					   ctx);
 
@@ -515,39 +521,39 @@ int main() {
 	// PERFORMANCE INTERCEPT: DYNAMIC ALLOCATION LOOP FOR COMPUTE BUFFER
 	// -------------------------------------------------------------------
 	// Allocate exactly what this unique architecture layout file demands
-	uint64_t allocation_safety_padding =
-		4 * 1024 * 1024; // 4MB boundary padding
-	uint64_t dynamic_slot_size =
-		ctx->max_layer_byte_size + allocation_safety_padding;
+	// uint64_t allocation_safety_padding =
+	// 	4 * 1024 * 1024; // 4MB boundary padding
+	// uint64_t dynamic_slot_size =
+	// 	ctx->max_layer_byte_size + allocation_safety_padding;
 
-	ctx->pinned_brain_pool = (uint8_t *)aligned_alloc(
-		64, 140 * 1024 * 1024); // Permanent 140MB Brain Pool
-	ctx->dynamic_layer_slot = (uint8_t *)aligned_alloc(
-		64, dynamic_slot_size); // Reusable I/O execution cell
+	// ctx->pinned_brain_pool = (uint8_t *)aligned_alloc(
+	// 	64, 140 * 1024 * 1024); // Permanent 140MB Brain Pool
+	// ctx->dynamic_layer_slot = (uint8_t *)aligned_alloc(
+	// 	64, dynamic_slot_size); // Reusable I/O execution cell
 
-	if (!ctx->pinned_brain_pool || !ctx->dynamic_layer_slot) {
-		fprintf(
-			stderr,
-			"[-] Fatal: Failed to allocate strict hardware RAM pool limits.\n");
-		arena_free(&perm_arena);
-		close(file_handle);
-		return 1;
-	}
+	// if (!ctx->pinned_brain_pool || !ctx->dynamic_layer_slot) {
+	// 	fprintf(
+	// 		stderr,
+	// 		"[-] Fatal: Failed to allocate strict hardware RAM pool limits.\n");
+	// 	arena_free(&perm_arena);
+	// 	close(file_handle);
+	// 	return 1;
+	// }
 
-	printf("[Hardware Locked] Engine Runtime Memory Bounds Initialized:\n");
-	printf("  -> Permanent Pinned Brain Allocation Pool : 140.00 MB\n");
-	printf("  -> Dynamic Ingestion Cache Allocation Cell: %.2f MB\n",
-		   (double)dynamic_slot_size / (1024.0 * 1024.0));
-	printf("  -> Real Total Hard Allocation Allocation  : %.2f MB / %d MB Max "
-		   "Cap\n\n",
-		   (double)(140 * 1024 * 1024 + dynamic_slot_size) / (1024.0 * 1024.0),
-		   HARD_RAM_CAP_MB);
+	// printf("[Hardware Locked] Engine Runtime Memory Bounds Initialized:\n");
+	// printf("  -> Permanent Pinned Brain Allocation Pool : 140.00 MB\n");
+	// printf("  -> Dynamic Ingestion Cache Allocation Cell: %.2f MB\n",
+	// 	   (double)dynamic_slot_size / (1024.0 * 1024.0));
+	// printf("  -> Real Total Hard Allocation Allocation  : %.2f MB / %d MB Max
+	// " 	   "Cap\n\n", 	   (double)(140 * 1024 * 1024 + dynamic_slot_size) /
+	// (1024.0 * 1024.0), 	   HARD_RAM_CAP_MB);
 
-	// Core data layouts are locked. Ready to jump into the evaluation streams.
+	// // Core data layouts are locked. Ready to jump into the evaluation
+	// streams.
 
-	// Clean shutdown logic
-	free(ctx->pinned_brain_pool);
-	free(ctx->dynamic_layer_slot);
+	// // Clean shutdown logic
+	// free(ctx->pinned_brain_pool);
+	// free(ctx->dynamic_layer_slot);
 
 	close(file_handle);
 	arena_free(&perm_arena);
