@@ -1,3 +1,4 @@
+#include <LocalLM.h>
 #include <immintrin.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -95,4 +96,10 @@ float vec_dot_gemma4_iq2_m_avx2(const void *__restrict weight_row_void,
 	return final_buffer[0] + final_buffer[1] + final_buffer[2] +
 		   final_buffer[3] + final_buffer[4] + final_buffer[5] +
 		   final_buffer[6] + final_buffer[7];
+}
+
+uint32_t verify_speculative_drafts_avx2(const uint8_t *file_data,
+										EngineState *state,
+										uint32_t drafted_count) {
+	// state->token_history;
 }

@@ -1,100 +1,5 @@
-#include <arena.h>
-#include <bits/stdint-uintn.h>
-#include <cstring.h>
-#include <fcntl.h>
-#include <ngram_engine.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
-
-#define GGUF_MAGIC 0x46554747
-#define MAX_LAYERS 128
-
-#define HARD_RAM_CAP_MB 500
-
-// Declare the external AVX2 computation handles implemented in Phase 6
-extern float vec_dot_gemma4_iq2_m_avx2(const void *__restrict weight_row_void,
-									   const float *__restrict input_vec,
-									   uint32_t num_elements);
-
-typedef enum {
-	ROLE_ATTN_Q,
-	ROLE_ATTN_K,
-	ROLE_ATTN_V,
-	ROLE_ATTN_QKV,
-	ROLE_ATTN_OUT,
-	ROLE_FFN_GATE,
-	ROLE_FFN_UP,
-	ROLE_FFN_DOWN,
-	ROLE_NORM_ATTN,
-	ROLE_NORM_FFN,
-	ROLE_CANONICAL_COUNT
-} CanonicalRole;
-
-typedef struct {
-	uint64_t file_offset;
-	uint64_t byte_size;
-	uint32_t ggml_type;
-	uint64_t shape[4];
-	uint32_t ndims;
-} TensorMeta;
-
-typedef struct {
-	uint32_t layer_index;
-	TensorMeta slots[ROLE_CANONICAL_COUNT];
-	int slot_active[ROLE_CANONICAL_COUNT];
-
-	uint64_t min_file_offset;
-	uint64_t max_file_offset;
-	uint64_t continuous_span_bytes;
-} LayerBlueprint;
-
-typedef enum {
-	GGUF_TYPE_UINT8 = 0,
-	GGUF_TYPE_INT8 = 1,
-	GGUF_TYPE_UINT16 = 2,
-	GGUF_TYPE_INT16 = 3,
-	GGUF_TYPE_UINT32 = 4,
-	GGUF_TYPE_INT32 = 5,
-	GGUF_TYPE_FLOAT32 = 6,
-	GGUF_TYPE_BOOL = 7,
-	GGUF_TYPE_STRING = 8,
-	GGUF_TYPE_ARRAY = 9,
-	GGUF_TYPE_UINT64 = 10,
-	GGUF_TYPE_INT64 = 11,
-	GGUF_TYPE_FLOAT64 = 12,
-} GgufType;
-
-typedef struct {
-	uint32_t magic;
-	uint32_t version;
-	uint64_t tensor_count;
-	uint64_t metadata_kv_count;
-} __attribute__((packed)) GgufHeader;
-
-typedef struct {
-	LayerBlueprint blueprints[MAX_LAYERS];
-	TensorMeta embedding_layer;
-	TensorMeta output_head_layer;
-	uint32_t active_layer_count;
-	uint64_t max_layer_byte_size;
-
-	// Hardware Engine Allocations
-	// uint8_t *pinned_brain_pool; // Fixed 140MB pool for Layers 0-2
-	// uint8_t
-	// 	*dynamic_layer_slot; // Dynamically scaled memory space for 1 layer max
-} ModelContext;
-
-typedef struct {
-	uint32_t token_history[2048];
-	uint32_t current_len;
-	uint32_t draft_buffer[MAX_SPEC_LOOKAHEAD];
-} EngineState;
-
+#include <LocalLM.h>
+#include <kernels_gemma4.h>
 uint32_t get_gguf_elem_type(const uint8_t **ptr) {
 	uint32_t type_id = *(const uint32_t *)(*ptr);
 	*ptr += sizeof(uint32_t);
@@ -116,7 +21,7 @@ void print_gguf_string(const uint8_t **ptr) {
 	*ptr += len;
 }
 
-void *skip_str(const uint8_t **ptr) {
+void skip_str(const uint8_t **ptr) {
 	// uint64_t len = get_gguf_elem_len(ptr);
 	// *ptr += sizeof(uint64_t);
 
@@ -515,45 +420,60 @@ int main() {
 
 	debug_print_model_context(ctx);
 
+	state->token_history[0] = 10;
+	state->token_history[1] = 20;
+	state->token_history[2] = 30; // Past match
+	state->token_history[3] = 44;
+	state->token_history[4] = 55;
+	state->token_history[5] = 66; // Intermediate cargo
+	state->token_history[6] = 10;
+	state->token_history[7] = 20;
+	state->token_history[8] = 30; // Active search key
+	state->current_len = 9;
+
+	while (state->current_len < MAX_CONTEXT) {
+		uint32_t draft_buffer[MAX_SPEC_LOOKAHEAD] = {0};
+		uint32_t draft_token_count = predict_ngram_speculation(
+			state->token_history, state->current_len, draft_buffer);
+		uint32_t accepted_token_count = 0;
+
+		if (draft_token_count > 0) {
+			// token history te speculated tokens append korbo
+			// for (size_t i = 0; i < draft_token_count; i++) {
+			// 	state->token_history[i + state->current_len] = draft_buffer[i];
+			// }
+
+			// TODO: ei puro token history verify korbe neural network,
+			// accepted_token_count return korbe.
+
+			// ekhonkar moto accepted_token_count e draft_token_count assign
+			// korchi for testing
+			accepted_token_count = draft_token_count;
+
+			// accepted_token_count = verify_speculative_drafts_avx2();
+
+		} else {
+			printf("Kichu speculate korte pareni");
+
+			// TODO: single token generation fallback
+
+			break;
+		}
+
+		if (accepted_token_count == 0) {
+			// Neural network ekta fresh token predict korbe, tai current len ke
+			// +1 korbo
+			state->current_len += 1;
+		} else {
+			printf(
+				"[Engine] Verifier accepted %u tokens. Advancing timeline.\n",
+				accepted_token_count);
+			state->current_len += accepted_token_count;
+		}
+		break;
+	}
+
 	munmap(file_data, header_map_size);
-
-	// -------------------------------------------------------------------
-	// PERFORMANCE INTERCEPT: DYNAMIC ALLOCATION LOOP FOR COMPUTE BUFFER
-	// -------------------------------------------------------------------
-	// Allocate exactly what this unique architecture layout file demands
-	// uint64_t allocation_safety_padding =
-	// 	4 * 1024 * 1024; // 4MB boundary padding
-	// uint64_t dynamic_slot_size =
-	// 	ctx->max_layer_byte_size + allocation_safety_padding;
-
-	// ctx->pinned_brain_pool = (uint8_t *)aligned_alloc(
-	// 	64, 140 * 1024 * 1024); // Permanent 140MB Brain Pool
-	// ctx->dynamic_layer_slot = (uint8_t *)aligned_alloc(
-	// 	64, dynamic_slot_size); // Reusable I/O execution cell
-
-	// if (!ctx->pinned_brain_pool || !ctx->dynamic_layer_slot) {
-	// 	fprintf(
-	// 		stderr,
-	// 		"[-] Fatal: Failed to allocate strict hardware RAM pool limits.\n");
-	// 	arena_free(&perm_arena);
-	// 	close(file_handle);
-	// 	return 1;
-	// }
-
-	// printf("[Hardware Locked] Engine Runtime Memory Bounds Initialized:\n");
-	// printf("  -> Permanent Pinned Brain Allocation Pool : 140.00 MB\n");
-	// printf("  -> Dynamic Ingestion Cache Allocation Cell: %.2f MB\n",
-	// 	   (double)dynamic_slot_size / (1024.0 * 1024.0));
-	// printf("  -> Real Total Hard Allocation Allocation  : %.2f MB / %d MB Max
-	// " 	   "Cap\n\n", 	   (double)(140 * 1024 * 1024 + dynamic_slot_size) /
-	// (1024.0 * 1024.0), 	   HARD_RAM_CAP_MB);
-
-	// // Core data layouts are locked. Ready to jump into the evaluation
-	// streams.
-
-	// // Clean shutdown logic
-	// free(ctx->pinned_brain_pool);
-	// free(ctx->dynamic_layer_slot);
 
 	close(file_handle);
 	arena_free(&perm_arena);
